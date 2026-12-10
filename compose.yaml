@@ -1,0 +1,9 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:-https://bemtvktjihcarprzqcfq.supabase.co}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:-sb_publishable_ZcRt6wlSpD-XBP9Pbf66FA_-ihvrnPN}
+    ports:
+      - "3001:3001"

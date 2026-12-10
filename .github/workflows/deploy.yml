@@ -1,0 +1,94 @@
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test and build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Jest tests
+        run: npm test -- --runInBand
+
+      - name: Build production bundle
+        run: npm run build
+
+  deploy:
+    name: Deploy to production VPS
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: production-deployment
+      cancel-in-progress: false
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USERNAME }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          envs: DEPLOY_SHA
+          script: |
+            set -eu
+
+            APP_DIR="/root/sample_docker"
+            cd "$APP_DIR"
+
+            git fetch origin main
+            git reset --hard "$DEPLOY_SHA"
+
+            docker compose config --quiet
+            docker compose build
+            docker compose up -d --remove-orphans
+
+            CONTAINER_ID=$(docker compose ps -q app)
+            if [ -z "$CONTAINER_ID" ]; then
+              echo "ERROR: app container was not created"
+              docker compose logs --tail=100 app
+              exit 1
+            fi
+
+            RUNNING=$(docker inspect -f '{{.State.Running}}' "$CONTAINER_ID")
+            if [ "$RUNNING" != "true" ]; then
+              echo "ERROR: app container is not running"
+              docker compose logs --tail=100 app
+              exit 1
+            fi
+
+            ATTEMPT=1
+            while [ "$ATTEMPT" -le 24 ]; do
+              if curl --fail --silent --show-error --max-time 10 http://127.0.0.1:3001/ > /dev/null; then
+                echo "Application health check passed"
+                docker compose ps
+                exit 0
+              fi
+              echo "Application is starting (attempt $ATTEMPT/24)"
+              sleep 5
+              ATTEMPT=$((ATTEMPT + 1))
+            done
+
+            echo "ERROR: Application did not become healthy"
+            docker compose logs --tail=100 app
+            exit 1
